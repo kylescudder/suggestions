@@ -18,7 +18,8 @@ test('a signed-out visitor must sign in to open their profile', async ({
   browser
 }, testInfo) => {
   const context = await browser.newContext({
-    storageState: { cookies: [], origins: [] }
+    storageState: { cookies: [], origins: [] },
+    viewport: testInfo.project.use.viewport
   })
   try {
     const page = await context.newPage()
@@ -53,10 +54,11 @@ test('an idea is saved and appears in the admin dashboard after reload', async (
   await expect(
     page.getByRole('heading', { name: title, exact: true })
   ).toBeVisible()
+  await page.goto('/?view=admin')
+  await expect(
+    page.getByRole('button', { name: 'Public View', exact: true })
+  ).toBeVisible()
   await page.reload()
-  await page
-    .getByRole('button', { name: 'Admin Dashboard', exact: true })
-    .click()
   await expect(
     page.getByRole('heading', { name: title, exact: true })
   ).toBeVisible()
