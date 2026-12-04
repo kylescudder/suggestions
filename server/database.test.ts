@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
 import postgres from 'postgres'
+import { hashPassword } from 'better-auth/crypto'
 import sharp from 'sharp'
 import { createDeploymentDatabase } from '../deploy/database'
 import { stallHealthQueries } from '../deploy/postgres-proxy'
@@ -1477,4 +1478,76 @@ test('password, reset links and magic links are allowlisted and sign-up stays cl
     SELECT count(*)::int AS users FROM auth_user
     WHERE email = 'stranger@example.com'`
   assert.equal(stored.users, 0)
+})
+
+test('sign-in is refused, without starting a session, for removed or unverified addresses', async () => {
+  const fixture = await authFixture()
+  const password = 'Disposable Password123!'
+  async function credentialUser(email: string, emailVerified: boolean) {
+    const id = randomUUID()
+    await owner`INSERT INTO auth_user (id, name, email, email_verified)
+      VALUES (${id}, 'Fixture', ${email}, ${emailVerified})`
+    await owner`INSERT INTO auth_account (id, account_id, provider_id, user_id, password)
+      VALUES (${randomUUID()}, ${id}, 'credential', ${id}, ${await hashPassword(password)})`
+    return id
+  }
+  const sessionsFor = async (userId: string) =>
+    (await owner`SELECT id FROM auth_session WHERE user_id = ${userId}`).length
+  const removed = await credentialUser('outsider@example.com', true)
+  const unverified = await credentialUser('second@example.com', false)
+  const admin = await credentialUser('admin@example.com', true)
+
+  // A wrong password still gets the ordinary answer, so the refusal below
+  // reveals nothing to someone who does not hold the credential.
+  assert.equal(
+    (
+      await fixture.request('/sign-in/email', {
+        email: 'outsider@example.com',
+        password: 'not the password at all'
+      })
+    ).status,
+    401
+  )
+  // Better Auth refuses unverified passwords itself ("Email not verified");
+  // the session hook is what stops the removed address.
+  for (const [email, userId, message] of [
+    ['outsider@example.com', removed, 'This account does not have access.'],
+    ['second@example.com', unverified, 'Email not verified']
+  ] as const) {
+    await owner`DELETE FROM auth_rate_limit`
+    const refused = await fixture.request('/sign-in/email', { email, password })
+    assert.equal(refused.status, 403, email)
+    assert.equal((await refused.json()).message, message)
+    assert.equal(mergeCookies(refused).includes('session_token'), false)
+    assert.equal(await sessionsFor(userId), 0)
+  }
+
+  // Removing an address revokes sign-in for an account that used to work.
+  await owner`DELETE FROM auth_rate_limit`
+  const allowed = await fixture.request('/sign-in/email', {
+    email: 'admin@example.com',
+    password
+  })
+  assert.equal(allowed.status, 200, await allowed.clone().text())
+  const { createSuggestionsAuth } = await import('../src/server/auth-factory')
+  const revokedAuth = createSuggestionsAuth(
+    fixture.db,
+    { ...fixture.settings, adminEmails: ['second@example.com'] },
+    async () => {}
+  )
+  await owner`DELETE FROM auth_rate_limit`
+  const revoked = await revokedAuth.handler(
+    new Request(authOrigin + '/api/auth/sign-in/email', {
+      method: 'POST',
+      headers: { Origin: authOrigin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'admin@example.com', password })
+    })
+  )
+  assert.equal(revoked.status, 403)
+  assert.equal(
+    (await revoked.json()).message,
+    'This account does not have access.'
+  )
+  assert.equal(mergeCookies(revoked).includes('session_token'), false)
+  assert.equal(await sessionsFor(admin), 1)
 })
