@@ -52,5 +52,21 @@ export default tseslint.config(
     // Registry components intentionally co-export form hooks and style variants.
     files: ['src/components/auth/**/*.tsx', 'src/components/ui/**/*.tsx'],
     rules: { 'react-refresh/only-export-components': 'off' }
+  },
+  {
+    // A committed focused, skipped, placeholder or expected-to-fail test would
+    // quietly shrink the suite, so none may be committed.
+    files: ['e2e/**/*.ts', 'server/**/*.test.ts', 'client/**/*.test.ts'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector:
+            'MemberExpression[property.name=/^(only|skip|todo|fixme|fail|failing|if|skipIf|todoIf)$/]',
+          message:
+            'Focused, skipped and placeholder tests are not allowed. Fix or remove the test.'
+        }
+      ]
+    }
   }
 )

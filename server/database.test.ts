@@ -255,9 +255,24 @@ test('API inputs, public submissions and admin permissions are enforced', async 
     'BAD_REQUEST'
   )
   await rejectsWith(
+    visitor.create({ title: 'x', description: '  ' }),
+    'BAD_REQUEST'
+  )
+  await rejectsWith(
     caller(null).suggestions.updateStatus({ id: first, status: 'reviewed' }),
     'UNAUTHORIZED'
   )
+  // A signed-in account that is not an admin cannot change a status either.
+  await rejectsWith(
+    caller('someone').suggestions.updateStatus({
+      id: first,
+      status: 'rejected'
+    }),
+    'FORBIDDEN'
+  )
+  const [unchanged] =
+    await runtime`SELECT status FROM suggestions WHERE id = ${first}`
+  assert.equal(unchanged.status, 'pending')
   const adminApi = caller('admin').suggestions
   await rejectsWith(
     // @ts-expect-error: statuses outside the enum are rejected at runtime too.
@@ -1126,6 +1141,28 @@ test('unverified or removed admin emails cannot access data or enroll passkeys',
     ).status,
     403
   )
+  // The live session cannot change a status once access is revoked.
+  const [idea] =
+    await owner`INSERT INTO suggestions(title, description) VALUES ('Revoked admin', 'Disposable') RETURNING id`
+  try {
+    const revokedUpdate = await application.fetch(
+      new Request(authOrigin + '/api/trpc/suggestions.updateStatus', {
+        method: 'POST',
+        headers: {
+          Cookie: cookie,
+          Origin: authOrigin,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ id: idea.id, status: 'implemented' })
+      })
+    )
+    assert.equal(revokedUpdate.status, 403)
+    const [stored] =
+      await owner`SELECT status FROM suggestions WHERE id = ${idea.id}`
+    assert.equal(stored.status, 'pending')
+  } finally {
+    await owner`DELETE FROM suggestions WHERE id = ${idea.id}`
+  }
   assert.equal(
     (
       await fixture.request(
@@ -1150,6 +1187,28 @@ test('unverified or removed admin emails cannot access data or enroll passkeys',
   assert.equal(
     (await fixture.request('/passkey/generate-register-options')).status,
     401
+  )
+})
+
+test('tampered and expired sessions cannot reach the admin API', async () => {
+  const fixture = await authFixture()
+  const { cookie, user } = await signInFixture(fixture)
+  const stats = (cookieHeader: string) =>
+    application.fetch(
+      new Request(authOrigin + '/api/trpc/suggestions.stats', {
+        headers: { Cookie: cookieHeader }
+      })
+    )
+  assert.equal((await stats(cookie)).status, 200)
+  const tampered = cookie.replace(/(session_token=)[^;]+/, '$1tampered')
+  assert.notEqual(tampered, cookie)
+  assert.equal((await stats(tampered)).status, 401)
+  await owner`UPDATE auth_session SET expires_at = now() - interval '1 minute'
+    WHERE user_id = ${user.id}`
+  assert.equal((await stats(cookie)).status, 401)
+  assert.equal(
+    await (await fixture.request('/get-session', undefined, cookie)).json(),
+    null
   )
 })
 

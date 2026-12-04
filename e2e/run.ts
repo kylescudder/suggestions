@@ -2,12 +2,14 @@
 //
 // 1. Starts a throwaway Postgres cluster (initdb in a temp dir, free port),
 //    unless E2E_DATABASE_URL already names a disposable local database.
-// 2. Migrates it and seeds throwaway, verified password users: an admin and
-//    an address outside the allowlist. The random credentials exist only in
-//    this process and the Playwright child.
+// 2. Migrates it and seeds throwaway, verified password users: two admins
+//    and an address outside the allowlist. The random credentials exist only
+//    in this process and the Playwright child.
 // 3. Builds the app, then runs Playwright. playwright.config.ts starts the
 //    production server against the throwaway database on a free port.
-// 4. Stops the cluster and deletes its directory, even on failure.
+// 4. After a full run (no Playwright filters), e2e/verify-results.ts fails
+//    the run if any test failed, was skipped, was flaky or went missing.
+// 5. Stops the cluster and deletes its directory, even on failure.
 //
 // No production data, accounts or secrets are used.
 import { spawn, spawnSync } from 'node:child_process'
@@ -122,9 +124,12 @@ async function throwawayDatabase() {
 }
 
 async function seedUsers(databaseUrl: string) {
-  // The admin is allowlisted. The outsider is a verified account whose
-  // address is not on the allowlist, as after access is removed.
-  const users = ['e2e', 'e2e-outsider'].map((prefix) => ({
+  // Both admins are allowlisted. The first signs in once for the shared
+  // storage state; the second signs in through the page in the auth tests,
+  // which change its own session and verification without touching the
+  // first. The outsider is a verified account whose address is not on the
+  // allowlist, as after access is removed.
+  const users = ['e2e', 'e2e-member', 'e2e-outsider'].map((prefix) => ({
     email: `${prefix}-${randomUUID()}@example.test`,
     password: randomBytes(24).toString('base64url')
   }))
@@ -137,6 +142,8 @@ async function seedUsers(databaseUrl: string) {
     // Reused disposable databases must start a new run's auth budget.
     // Rate limits remain enabled and accumulate normally within the run.
     await sql`TRUNCATE auth_rate_limit`
+    // Tests rely on a known starting point, such as no rejected ideas.
+    await sql`TRUNCATE suggestions`
     for (const { email, password } of users) {
       const userId = randomUUID()
       await sql`INSERT INTO auth_user (id, name, email, email_verified)
@@ -154,14 +161,17 @@ let exitCode = 1
 try {
   const databaseUrl = await throwawayDatabase()
   run(MIGRATE, { ...process.env, DATABASE_URL: databaseUrl })
-  const [user, outsider] = await seedUsers(databaseUrl)
+  const [user, member, outsider] = await seedUsers(databaseUrl)
   if (process.env.E2E_SKIP_BUILD !== '1') run(BUILD)
 
   const port = await freePort()
   const origin = `http://localhost:${port}`
+  const filters = process.argv.slice(2)
+  // A stale report from an earlier run must never satisfy the results check.
+  await rm('state/e2e/results.json', { force: true })
   const child = spawn(
     'bunx',
-    ['--no-install', 'playwright', 'test', ...process.argv.slice(2)],
+    ['--no-install', 'playwright', 'test', ...filters],
     {
       stdio: 'inherit',
       env: {
@@ -171,6 +181,8 @@ try {
         E2E_DATABASE_URL: databaseUrl,
         E2E_USERNAME: user.email,
         E2E_PASSWORD: user.password,
+        E2E_MEMBER_USERNAME: member.email,
+        E2E_MEMBER_PASSWORD: member.password,
         E2E_OUTSIDER_USERNAME: outsider.email,
         E2E_OUTSIDER_PASSWORD: outsider.password,
         // Production server settings for the throwaway environment. Email is
@@ -183,14 +195,29 @@ try {
         BETTER_AUTH_SECRET: randomBytes(32).toString('hex'),
         BREVO_API_KEY: 'e2e-unused',
         AUTH_EMAIL_FROM: 'e2e@example.test',
-        AUTH_ALLOWED_EMAILS: user.email,
-        ADMIN_EMAILS: user.email
+        // ADMIN_EMAILS is both the sign-in allowlist and the admin list.
+        ADMIN_EMAILS: `${user.email},${member.email}`
       }
     }
   )
   exitCode = await new Promise<number>((resolve) =>
     child.on('exit', (code) => resolve(code ?? 1))
   )
+  // A filtered run legitimately runs fewer tests, so only a full run is held
+  // to the results floor.
+  // Options such as --headed still run everything; only these narrow the run.
+  const filtered = filters.some(
+    (arg) =>
+      !arg.startsWith('-') ||
+      /^(-g|--grep|--grep-invert|--project|--last-failed|--only-changed|--shard)\b/.test(
+        arg
+      )
+  )
+  if (exitCode === 0 && !filtered) {
+    exitCode = 1
+    run(['bun', 'e2e/verify-results.ts'])
+    exitCode = 0
+  }
 } catch (error) {
   console.error(error instanceof Error ? error.message : error)
 } finally {

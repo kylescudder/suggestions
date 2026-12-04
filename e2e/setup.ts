@@ -1,5 +1,6 @@
 import { chromium, expect, type FullConfig } from '@playwright/test'
 import { mkdir, chmod } from 'node:fs/promises'
+import { enterPassword } from './fixtures'
 export default async function setup(config: FullConfig) {
   const baseURL = config.projects[0].use.baseURL!
   if (!['localhost', '127.0.0.1'].includes(new URL(baseURL).hostname))
@@ -12,7 +13,7 @@ export default async function setup(config: FullConfig) {
     const page = await browser.newPage()
     await page.goto(baseURL + '/auth/sign-in?redirectTo=%2Fprofile')
     await page.locator('#email').fill(process.env.E2E_USERNAME)
-    await page.locator('#password').fill(process.env.E2E_PASSWORD)
+    await enterPassword(page, process.env.E2E_PASSWORD)
     await page.getByRole('button', { name: 'Sign In', exact: true }).click()
     await page.waitForURL((url) => !url.pathname.startsWith('/auth/'))
     await page.goto(baseURL + '/profile')
