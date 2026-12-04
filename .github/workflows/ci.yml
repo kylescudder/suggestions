@@ -33,6 +33,8 @@ jobs:
           persist-credentials: false
       - name: Typecheck and build
         run: docker build --target build -t suggestions:checks .
+      - name: Check dependency advisories
+        run: docker run --rm suggestions:checks bun audit --audit-level high
       - name: Check formatting
         run: docker run --rm suggestions:checks bun run format:check
       - name: Test
