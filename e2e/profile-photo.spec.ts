@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test } from './fixtures'
 import { checkpoint } from './evidence'
 
 // A 1x1 PNG. The upload path decodes, checks and re-encodes every photo.

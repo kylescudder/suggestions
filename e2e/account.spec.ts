@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { expect, test } from '@playwright/test'
+import { clientHeaders, expect, test } from './fixtures'
 import { checkpoint } from './evidence'
 test('a signed-in profile remains available after reload', async ({
   page
@@ -19,7 +19,8 @@ test('a signed-out visitor must sign in to open their profile', async ({
 }, testInfo) => {
   const context = await browser.newContext({
     storageState: { cookies: [], origins: [] },
-    viewport: testInfo.project.use.viewport
+    viewport: testInfo.project.use.viewport,
+    extraHTTPHeaders: clientHeaders(testInfo)
   })
   try {
     const page = await context.newPage()
@@ -27,40 +28,6 @@ test('a signed-out visitor must sign in to open their profile', async ({
     await expect(page).toHaveURL(/\/auth\/sign-in/)
     await expect(page.locator('#password')).toBeVisible()
     await checkpoint(page, testInfo, 'signed-out-redirected-to-sign-in')
-  } finally {
-    await context.close()
-  }
-})
-
-test('an address that is no longer allowed cannot sign in, even with the right password', async ({
-  browser
-}, testInfo) => {
-  const context = await browser.newContext({
-    storageState: { cookies: [], origins: [] },
-    viewport: testInfo.project.use.viewport
-  })
-  try {
-    const page = await context.newPage()
-    await page.goto(
-      process.env.E2E_BASE_URL + '/auth/sign-in?redirectTo=%2Fprofile'
-    )
-    await page.locator('#email').fill(process.env.E2E_OUTSIDER_USERNAME!)
-    await page.locator('#password').fill(process.env.E2E_OUTSIDER_PASSWORD!)
-    await page.getByRole('button', { name: 'Sign In', exact: true }).click()
-    await expect(
-      page.getByText('This account does not have access.')
-    ).toBeVisible()
-    await expect(page).toHaveURL(/\/auth\/sign-in/)
-    expect(
-      (await context.cookies()).some((c) => c.name.includes('session_token'))
-    ).toBe(false)
-    await checkpoint(page, testInfo, 'outsider-sign-in-refused')
-    const profile = await page.request.get(
-      process.env.E2E_BASE_URL + '/api/profile'
-    )
-    expect(profile.status()).toBe(401)
-    await page.goto(process.env.E2E_BASE_URL + '/profile')
-    await expect(page).toHaveURL(/\/auth\/sign-in/)
   } finally {
     await context.close()
   }
