@@ -86,4 +86,5 @@ jobs:
           path: |
             state/e2e/playwright-report/
             state/e2e/test-results/
+            state/e2e/results.json
             artifacts/e2e-ci/

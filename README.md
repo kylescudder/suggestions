@@ -44,12 +44,16 @@ full connection limit fails a request in about 3 seconds. See
 
 ## Database tests
 
-`TEST_DATABASE_URL=postgres://... bun run test` runs the env checks and six named
-Bun integration tests against an explicitly supplied disposable PostgreSQL service:
-repeatable migrations, restricted-role permissions, API validation/auth, and
-health-probe cancellation/recovery, application connection reuse, idle retirement
-and reconnection, plus fast `53300` rejection when a role's connection limit is full. Fixtures are created and removed by test hooks,
-and modified runtime environment values are restored after the suite.
+`TEST_DATABASE_URL=postgres://... bun run test` runs the env, auth-email and
+admin-policy unit tests and the Bun integration tests in `server/database.test.ts`
+against an explicitly supplied disposable PostgreSQL service: repeatable
+migrations, restricted-role permissions, API validation and admin/non-admin
+denial, sign-in by email code, password, magic link and passkey, the allowlist,
+tampered and expired sessions, profile photos, rate limits, health-probe
+cancellation/recovery, application connection reuse, idle retirement and
+reconnection, plus fast `53300` rejection when a role's connection limit is full.
+Fixtures are created and removed by test hooks, and modified runtime environment
+values are restored after the suite.
 The deployment receiver continues to run through its separate Node test command.
 
 `bun run test` runs the server/database suite and then the client DOM suite in
@@ -62,10 +66,29 @@ point it at a disposable PostgreSQL service, never at an application database.
 Run `bun install --frozen-lockfile`, install Chromium with
 `bunx --no-install playwright install chromium`, then run `bun run test:e2e`.
 Homebrew PostgreSQL tools (`brew install postgresql@18`) must be on PATH.
-The harness creates a temporary local cluster, migrates it, seeds a verified
-throwaway account with a random password, builds the app, and signs in through
-the real password form. It stops and removes the cluster on completion.
-No production accounts or stored credentials are needed.
+The harness creates a temporary local cluster, migrates it, seeds throwaway
+verified accounts with random passwords (two admins and one address outside the
+allowlist), builds the app, and signs in through the real password form. It stops
+and removes the cluster on completion. No production accounts or stored
+credentials are needed.
+
+The suite runs the production server against that database and covers:
+
+- signed-out submission (validation, keyboard, trimming, stored row) and the
+  admin seeing it; signed-out visitors refused by the dashboard and admin API
+- admin status changes, filters, an empty filter, and persistence after reload
+- failure and retry for submissions and status changes. A temporary database
+  trigger makes the real server refuse one row's write; the app's API is never
+  replaced
+- profile reload, photo upload and removal
+- sign-in tests (desktop only, run last): a wrong password, an address outside the
+  allowlist, a session that persists, loses admin access when revoked and ends
+  when it expires, and sign-out ending the session for every page and request
+
+Each test sends its own `cf-connecting-ip`, as Cloudflare does in production, so
+it has its own auth rate-limit budget; every limit stays enabled. After a full
+run, `e2e/verify-results.ts` fails the run if any test failed, was skipped, was
+flaky or went missing. Raise its `MINIMUM_TESTS` when adding journeys.
 
 Tests live permanently in `e2e/`. Reports are ignored artifacts.
 `E2E_SKIP_BUILD=1` reuses a current build. `E2E_DATABASE_URL` may name a
