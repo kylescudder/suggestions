@@ -2,7 +2,7 @@
 // skipped or needed a retry. Raise MINIMUM_TESTS when adding journeys.
 import { readFile } from 'node:fs/promises'
 
-const MINIMUM_TESTS = 24
+const MINIMUM_TESTS = 26
 const { stats } = JSON.parse(
   await readFile('state/e2e/results.json', 'utf8')
 ) as {
