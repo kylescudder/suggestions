@@ -279,6 +279,12 @@ test('API inputs, public submissions and admin permissions are enforced', async 
     adminApi.updateStatus({ id: first, status: 'bogus' }),
     'BAD_REQUEST'
   )
+  // An id that does not exist is reported rather than silently accepted.
+  const [{ max }] = await runtime`SELECT max(id) AS max FROM suggestions`
+  await rejectsWith(
+    adminApi.updateStatus({ id: Number(max) + 1000, status: 'reviewed' }),
+    'NOT_FOUND'
+  )
   await adminApi.updateStatus({ id: first, status: 'reviewed' })
   const listed = await adminApi.list({})
   assert.deepEqual(

@@ -1,5 +1,6 @@
 import { Link, useNavigate } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
+import { authQueryKeys } from '@better-auth-ui/core'
 import { useSession } from '@better-auth-ui/react'
 import { useEffect, useState } from 'react'
 import { authClient } from '@/lib/auth-client'
@@ -29,19 +30,48 @@ function BetterAuthProfile() {
   // Better Auth UI's session query, not the client's nanostore: sign-in awaits
   // this query before navigating here, while the nanostore can still hold the
   // signed-out value from a "Sign in again" round trip and bounce to sign-in.
-  const { data: session, isPending } = useSession(authClient)
+  const {
+    data: session,
+    isPending,
+    error: sessionError,
+    failureReason,
+    refetch
+  } = useSession(authClient)
+  // A check that failed (or is failing and being retried, such as when rate
+  // limited) says nothing about whether the member is signed in, so it must
+  // neither wait silently nor send them to the sign-in page.
+  const checkFailed = !session && !!(sessionError ?? failureReason)
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const [error, setError] = useState('')
   const [signingOut, setSigningOut] = useState(false)
   useEffect(() => {
     if (session) clearPendingSignIn()
-    else if (!isPending)
+    else if (!isPending && !checkFailed)
       void navigate({
         href: '/auth/sign-in?redirectTo=%2Fprofile',
         replace: true
       })
-  }, [isPending, navigate, session])
+  }, [checkFailed, isPending, navigate, session])
+  // A query with no data that is waiting to retry ignores refetch() until its
+  // backoff ends, so cancel the waiting retry and check again now.
+  async function checkAgain() {
+    await queryClient.cancelQueries({ queryKey: authQueryKeys.session })
+    await refetch()
+  }
+  if (checkFailed)
+    return (
+      <div role='alert' className='text-purple-100'>
+        <p>We couldn't check your sign-in. Please try again in a moment.</p>
+        <button
+          type='button'
+          onClick={() => void checkAgain()}
+          className='mt-4 rounded-lg border border-white/30 px-5 py-3 text-white hover:bg-white/10'
+        >
+          Try again
+        </button>
+      </div>
+    )
   if (!session)
     return (
       <p role='status' className='text-purple-100'>

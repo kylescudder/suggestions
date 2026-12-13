@@ -6,8 +6,10 @@ import { test as base, type Page, type TestInfo } from '@playwright/test'
 // proxy, so without this every test would share one budget and the suite
 // would trip limits no real visitor could. Each test gets its own private
 // address instead; every limit stays enabled.
-export function clientHeaders(info: TestInfo) {
-  const [a, b, c] = createHash('sha256').update(info.testId).digest()
+export function clientHeaders(info: TestInfo, variant = '') {
+  const [a, b, c] = createHash('sha256')
+    .update(info.testId + variant)
+    .digest()
   return { 'cf-connecting-ip': `10.${a}.${b}.${c}` }
 }
 
