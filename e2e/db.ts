@@ -39,6 +39,10 @@ export async function suggestionsTitled(title: string) {
     FROM suggestions WHERE title = ${title}`
 }
 
+export async function deleteSuggestion(id: number) {
+  await database()`DELETE FROM suggestions WHERE id = ${id}`
+}
+
 export async function setEmailVerified(email: string, verified: boolean) {
   await database()`UPDATE auth_user SET email_verified = ${verified}
     WHERE email = ${email}`

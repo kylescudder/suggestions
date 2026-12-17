@@ -1,7 +1,13 @@
 import { randomUUID } from 'node:crypto'
-import { closeDatabase, database, failWrites, suggestionsTitled } from './db'
+import {
+  closeDatabase,
+  database,
+  deleteSuggestion,
+  failWrites,
+  suggestionsTitled
+} from './db'
 import { checkpoint } from './evidence'
-import { expect, test } from './fixtures'
+import { clientHeaders, expect, test } from './fixtures'
 
 // Failures come from the real database: a temporary trigger refuses one row's
 // write, so the real server answers the real request with an error. The app's
@@ -105,9 +111,60 @@ test('an admin sees an empty state for a status with no ideas', async ({
   expect(count, 'a browser test must not reject ideas').toBe(0)
 
   await page.goto('/?view=admin')
-  await page.locator('.cursor-pointer', { hasText: 'Rejected' }).first().click()
+  await page.getByRole('button', { name: /\bRejected$/ }).click()
   await expect(page.getByText('Showing rejected suggestions')).toBeVisible()
   await expect(page.getByText('No magical ideas yet!')).toBeVisible()
   await expect(page.locator('select[aria-label^="Status for"]')).toHaveCount(0)
   await checkpoint(page, info, 'rejected-filter-empty-state')
+})
+
+test('a rate-limited sign-in check offers a retry instead of hanging', async ({
+  page,
+  context
+}, info) => {
+  // Use up this test's own session-check budget on the real server, as a
+  // client that reloads too often would.
+  let limited = false
+  for (let i = 0; i < 80 && !limited; i++)
+    limited = (await page.request.get('/api/auth/get-session')).status() === 429
+  expect(limited, 'the session check is rate limited').toBe(true)
+
+  await page.goto('/profile')
+  await expect(page.getByRole('alert')).toContainText(
+    "We couldn't check your sign-in"
+  )
+  // Still signed in, so it must not send the member to the sign-in page.
+  await expect(page).toHaveURL(/\/profile$/)
+  await checkpoint(page, info, 'sign-in-check-rate-limited')
+
+  // A new client address has a fresh budget, standing in for the limit's
+  // window passing.
+  await context.setExtraHTTPHeaders(clientHeaders(info, 'after-limit'))
+  await page.getByRole('button', { name: 'Try again' }).click()
+  await expect(
+    page.getByRole('button', { name: 'Sign out', exact: true })
+  ).toBeVisible()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+})
+
+test('changing the status of an idea removed meanwhile says so and drops it', async ({
+  page
+}, info) => {
+  const title = `A removed idea ${info.project.name} ${randomUUID()}`
+  const created = await page.request.post('/api/trpc/suggestions.create', {
+    headers: { Origin: process.env.E2E_BASE_URL! },
+    data: { title, description: 'Removed while the dashboard is open.' }
+  })
+  expect(created.status()).toBe(200)
+  const { id } = (await created.json()).result.data as { id: number }
+
+  await page.goto('/?view=admin')
+  const status = page.getByLabel(`Status for ${title}`)
+  await expect(status).toHaveValue('pending')
+  await deleteSuggestion(id)
+  await status.selectOption('reviewed')
+  await expect(page.getByText('This idea no longer exists.')).toBeVisible()
+  await expect(page.getByRole('heading', { name: title })).toHaveCount(0)
+  expect(await suggestionsTitled(title)).toEqual([])
+  await checkpoint(page, info, 'removed-idea-status-change')
 })

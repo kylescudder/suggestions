@@ -127,11 +127,10 @@ test('a member session persists, loses admin access when revoked, and ends when 
     await setEmailVerified(member(), false)
     try {
       await page.goto(base() + '/?view=admin')
-      // The dashboard's queries retry a refused request three times with
-      // backoff (about 7 seconds) before showing the refusal.
+      // A refusal is final, so it is shown at once rather than retried.
       await expect(
         page.getByText("Your account doesn't have admin access.")
-      ).toBeVisible({ timeout: 15_000 })
+      ).toBeVisible()
       await expect(page.getByLabel(`Status for ${title}`)).toHaveCount(0)
       await checkpoint(page, info, 'revoked-admin-denied')
       const update = await page.request.post(
