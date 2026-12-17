@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test } from './fixtures'
 import { checkpoint } from './evidence'
 
 test('a signed-in admin at an unknown address sees the not-found page and returns home', async ({

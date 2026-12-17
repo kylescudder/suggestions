@@ -95,10 +95,16 @@ export const appRouter = t.router({
         z.object({ id: z.number().int().positive(), status: z.enum(STATUSES) })
       )
       .mutation(async ({ input }) => {
-        await db
+        const updated = await db
           .update(suggestions)
           .set({ status: input.status })
           .where(eq(suggestions.id, input.id))
+          .returning({ id: suggestions.id })
+        if (!updated.length)
+          throw new TRPCError({
+            code: 'NOT_FOUND',
+            message: 'Suggestion not found'
+          })
         return { ok: true }
       })
   })
