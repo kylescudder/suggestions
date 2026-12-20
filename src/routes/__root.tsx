@@ -1,12 +1,7 @@
-import {
-  HeadContent,
-  Outlet,
-  Scripts,
-  createRootRoute
-} from '@tanstack/react-router'
-import type { ReactNode } from 'react'
+import { createRootRoute } from '@tanstack/react-router'
 import styles from '@/styles.css?url'
-import { Toaster } from '@/components/ui/sonner'
+import { RootComponent, RootDocument } from '@/components/RootLayout'
+import { NotFoundPage } from '@/components/NotFoundPage'
 
 export const Route = createRootRoute({
   head: () => ({
@@ -23,28 +18,6 @@ export const Route = createRootRoute({
     ]
   }),
   component: RootComponent,
+  notFoundComponent: NotFoundPage,
   shellComponent: RootDocument
 })
-
-function RootComponent() {
-  return (
-    <>
-      <Outlet />
-      <Toaster />
-    </>
-  )
-}
-
-function RootDocument({ children }: { children: ReactNode }) {
-  return (
-    <html lang='en'>
-      <head>
-        <HeadContent />
-      </head>
-      <body>
-        {children}
-        <Scripts />
-      </body>
-    </html>
-  )
-}

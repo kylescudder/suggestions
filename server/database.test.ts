@@ -3,7 +3,9 @@ import assert from 'node:assert/strict'
 import { afterAll, beforeAll, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
 import postgres from 'postgres'
+import { hashPassword } from 'better-auth/crypto'
 import sharp from 'sharp'
+import { createDeploymentDatabase } from '../deploy/database'
 import { stallHealthQueries } from '../deploy/postgres-proxy'
 import { virtualAuthenticator } from './webauthn-fixture'
 
@@ -11,6 +13,7 @@ if (!process.env.TEST_DATABASE_URL)
   throw new Error('TEST_DATABASE_URL must point to disposable PostgreSQL')
 const admin = postgres(process.env.TEST_DATABASE_URL, {
   max: 1,
+  connect_timeout: 2,
   onnotice: () => {}
 })
 const name = 'suggestions_ci_' + randomUUID().replaceAll('-', '').slice(0, 10)
@@ -26,7 +29,11 @@ function client(user: string, database = name) {
   url.username = user
   url.password = ''
   url.pathname = '/' + database
-  const sql = postgres(url.toString(), { max: 1, onnotice: () => {} })
+  const sql = postgres(url.toString(), {
+    max: 1,
+    connect_timeout: 2,
+    onnotice: () => {}
+  })
   clients.push(sql)
   return sql
 }
@@ -248,14 +255,35 @@ test('API inputs, public submissions and admin permissions are enforced', async 
     'BAD_REQUEST'
   )
   await rejectsWith(
+    visitor.create({ title: 'x', description: '  ' }),
+    'BAD_REQUEST'
+  )
+  await rejectsWith(
     caller(null).suggestions.updateStatus({ id: first, status: 'reviewed' }),
     'UNAUTHORIZED'
   )
+  // A signed-in account that is not an admin cannot change a status either.
+  await rejectsWith(
+    caller('someone').suggestions.updateStatus({
+      id: first,
+      status: 'rejected'
+    }),
+    'FORBIDDEN'
+  )
+  const [unchanged] =
+    await runtime`SELECT status FROM suggestions WHERE id = ${first}`
+  assert.equal(unchanged.status, 'pending')
   const adminApi = caller('admin').suggestions
   await rejectsWith(
     // @ts-expect-error: statuses outside the enum are rejected at runtime too.
     adminApi.updateStatus({ id: first, status: 'bogus' }),
     'BAD_REQUEST'
+  )
+  // An id that does not exist is reported rather than silently accepted.
+  const [{ max }] = await runtime`SELECT max(id) AS max FROM suggestions`
+  await rejectsWith(
+    adminApi.updateStatus({ id: Number(max) + 1000, status: 'reviewed' }),
+    'NOT_FOUND'
   )
   await adminApi.updateStatus({ id: first, status: 'reviewed' })
   const listed = await adminApi.list({})
@@ -393,6 +421,63 @@ test('application pool reuses connections, retires idle backends and reconnects'
   const [reconnected] = await applicationSql`SELECT pg_backend_pid() AS pid`
   assert.notEqual(reconnected.pid, first.pid)
 }, 30000)
+
+test('application and deployment clients fail fast when the role connection limit is full', async () => {
+  // postgres.js v4 retries 53300 until connect_timeout; the clients keep it short.
+  const role = name + '_limited'
+  await admin.unsafe(
+    `CREATE ROLE "${role}" LOGIN NOSUPERUSER CONNECTION LIMIT 1`
+  )
+  await admin.unsafe(`GRANT CONNECT ON DATABASE "${name}" TO "${role}"`)
+  const url = new URL(process.env.TEST_DATABASE_URL!)
+  url.username = role
+  url.password = ''
+  url.pathname = '/' + name
+  const holder = postgres(url.toString(), {
+    max: 1,
+    connect_timeout: 2,
+    onnotice: () => {}
+  })
+  const deployment = createDeploymentDatabase(url.toString())
+  try {
+    await holder`SELECT 1`
+    // The application pool reads DATABASE_URL on import, so time it in its own process.
+    const child = Bun.spawn(
+      [
+        'bun',
+        '-e',
+        `const { sql } = await import('./src/server/db.ts')
+        const started = performance.now()
+        const code = await sql\`SELECT 1\`.then(() => 'connected', (error) => error.code)
+        console.log(JSON.stringify({ code, ms: performance.now() - started }))
+        await sql.end({ timeout: 0 })`
+      ],
+      {
+        cwd: new URL('..', import.meta.url).pathname,
+        env: { ...process.env, DATABASE_URL: url.toString() },
+        stdout: 'pipe',
+        stderr: 'inherit'
+      }
+    )
+    const application = JSON.parse(await new Response(child.stdout).text())
+    assert.equal(await child.exited, 0)
+    assert.equal(application.code, '53300')
+    assert.ok(application.ms < 5000, `application waited ${application.ms} ms`)
+
+    const started = performance.now()
+    await assert.rejects(
+      Promise.resolve(deployment`SELECT 1`),
+      (error: unknown) => (error as { code?: string }).code === '53300'
+    )
+    const waited = performance.now() - started
+    assert.ok(waited < 5000, `deployment client waited ${waited} ms`)
+  } finally {
+    await deployment.end({ timeout: 0 })
+    await holder.end({ timeout: 1 })
+    await admin.unsafe(`REVOKE CONNECT ON DATABASE "${name}" FROM "${role}"`)
+    await admin.unsafe(`DROP ROLE "${role}"`)
+  }
+}, 20000)
 
 let fixtureNumber = 0
 async function authFixture(dailyEmailLimit = 40, failMail = false) {
@@ -1062,6 +1147,28 @@ test('unverified or removed admin emails cannot access data or enroll passkeys',
     ).status,
     403
   )
+  // The live session cannot change a status once access is revoked.
+  const [idea] =
+    await owner`INSERT INTO suggestions(title, description) VALUES ('Revoked admin', 'Disposable') RETURNING id`
+  try {
+    const revokedUpdate = await application.fetch(
+      new Request(authOrigin + '/api/trpc/suggestions.updateStatus', {
+        method: 'POST',
+        headers: {
+          Cookie: cookie,
+          Origin: authOrigin,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ id: idea.id, status: 'implemented' })
+      })
+    )
+    assert.equal(revokedUpdate.status, 403)
+    const [stored] =
+      await owner`SELECT status FROM suggestions WHERE id = ${idea.id}`
+    assert.equal(stored.status, 'pending')
+  } finally {
+    await owner`DELETE FROM suggestions WHERE id = ${idea.id}`
+  }
   assert.equal(
     (
       await fixture.request(
@@ -1086,6 +1193,28 @@ test('unverified or removed admin emails cannot access data or enroll passkeys',
   assert.equal(
     (await fixture.request('/passkey/generate-register-options')).status,
     401
+  )
+})
+
+test('tampered and expired sessions cannot reach the admin API', async () => {
+  const fixture = await authFixture()
+  const { cookie, user } = await signInFixture(fixture)
+  const stats = (cookieHeader: string) =>
+    application.fetch(
+      new Request(authOrigin + '/api/trpc/suggestions.stats', {
+        headers: { Cookie: cookieHeader }
+      })
+    )
+  assert.equal((await stats(cookie)).status, 200)
+  const tampered = cookie.replace(/(session_token=)[^;]+/, '$1tampered')
+  assert.notEqual(tampered, cookie)
+  assert.equal((await stats(tampered)).status, 401)
+  await owner`UPDATE auth_session SET expires_at = now() - interval '1 minute'
+    WHERE user_id = ${user.id}`
+  assert.equal((await stats(cookie)).status, 401)
+  assert.equal(
+    await (await fixture.request('/get-session', undefined, cookie)).json(),
+    null
   )
 })
 
@@ -1414,4 +1543,76 @@ test('password, reset links and magic links are allowlisted and sign-up stays cl
     SELECT count(*)::int AS users FROM auth_user
     WHERE email = 'stranger@example.com'`
   assert.equal(stored.users, 0)
+})
+
+test('sign-in is refused, without starting a session, for removed or unverified addresses', async () => {
+  const fixture = await authFixture()
+  const password = 'Disposable Password123!'
+  async function credentialUser(email: string, emailVerified: boolean) {
+    const id = randomUUID()
+    await owner`INSERT INTO auth_user (id, name, email, email_verified)
+      VALUES (${id}, 'Fixture', ${email}, ${emailVerified})`
+    await owner`INSERT INTO auth_account (id, account_id, provider_id, user_id, password)
+      VALUES (${randomUUID()}, ${id}, 'credential', ${id}, ${await hashPassword(password)})`
+    return id
+  }
+  const sessionsFor = async (userId: string) =>
+    (await owner`SELECT id FROM auth_session WHERE user_id = ${userId}`).length
+  const removed = await credentialUser('outsider@example.com', true)
+  const unverified = await credentialUser('second@example.com', false)
+  const admin = await credentialUser('admin@example.com', true)
+
+  // A wrong password still gets the ordinary answer, so the refusal below
+  // reveals nothing to someone who does not hold the credential.
+  assert.equal(
+    (
+      await fixture.request('/sign-in/email', {
+        email: 'outsider@example.com',
+        password: 'not the password at all'
+      })
+    ).status,
+    401
+  )
+  // Better Auth refuses unverified passwords itself ("Email not verified");
+  // the session hook is what stops the removed address.
+  for (const [email, userId, message] of [
+    ['outsider@example.com', removed, 'This account does not have access.'],
+    ['second@example.com', unverified, 'Email not verified']
+  ] as const) {
+    await owner`DELETE FROM auth_rate_limit`
+    const refused = await fixture.request('/sign-in/email', { email, password })
+    assert.equal(refused.status, 403, email)
+    assert.equal((await refused.json()).message, message)
+    assert.equal(mergeCookies(refused).includes('session_token'), false)
+    assert.equal(await sessionsFor(userId), 0)
+  }
+
+  // Removing an address revokes sign-in for an account that used to work.
+  await owner`DELETE FROM auth_rate_limit`
+  const allowed = await fixture.request('/sign-in/email', {
+    email: 'admin@example.com',
+    password
+  })
+  assert.equal(allowed.status, 200, await allowed.clone().text())
+  const { createSuggestionsAuth } = await import('../src/server/auth-factory')
+  const revokedAuth = createSuggestionsAuth(
+    fixture.db,
+    { ...fixture.settings, adminEmails: ['second@example.com'] },
+    async () => {}
+  )
+  await owner`DELETE FROM auth_rate_limit`
+  const revoked = await revokedAuth.handler(
+    new Request(authOrigin + '/api/auth/sign-in/email', {
+      method: 'POST',
+      headers: { Origin: authOrigin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'admin@example.com', password })
+    })
+  )
+  assert.equal(revoked.status, 403)
+  assert.equal(
+    (await revoked.json()).message,
+    'This account does not have access.'
+  )
+  assert.equal(mergeCookies(revoked).includes('session_token'), false)
+  assert.equal(await sessionsFor(admin), 1)
 })
