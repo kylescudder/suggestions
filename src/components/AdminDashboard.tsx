@@ -42,6 +42,17 @@ export function AdminDashboard() {
       })
       toast.success('Status updated successfully!')
     } catch (error) {
+      if (
+        error instanceof TRPCClientError &&
+        error.data?.code === 'NOT_FOUND'
+      ) {
+        // Removed since this list loaded: say so and drop it from the list.
+        toast.error('This idea no longer exists.')
+        await queryClient.invalidateQueries({
+          queryKey: trpc.suggestions.pathKey()
+        })
+        return
+      }
       toast.error('Failed to update status')
       console.error(error)
     }
@@ -92,6 +103,49 @@ export function AdminDashboard() {
     )
   }
 
+  const filters: {
+    status: Status | ''
+    label: string
+    Icon?: typeof Hourglass
+    count: { value: number; className: string }
+    ring: string
+  }[] = [
+    {
+      status: '',
+      label: 'All Ideas',
+      count: { value: stats.all, className: 'text-white' },
+      ring: 'ring-purple-400'
+    },
+    {
+      status: 'pending',
+      label: 'Pending',
+      Icon: Hourglass,
+      count: { value: stats.pending, className: 'text-yellow-300' },
+      ring: 'ring-yellow-400'
+    },
+    {
+      status: 'reviewed',
+      label: 'Reviewed',
+      Icon: Eye,
+      count: { value: stats.reviewed, className: 'text-blue-300' },
+      ring: 'ring-blue-400'
+    },
+    {
+      status: 'implemented',
+      label: 'Implemented',
+      Icon: CheckCircle2,
+      count: { value: stats.implemented, className: 'text-green-300' },
+      ring: 'ring-green-400'
+    },
+    {
+      status: 'rejected',
+      label: 'Rejected',
+      Icon: XCircle,
+      count: { value: stats.rejected, className: 'text-red-300' },
+      ring: 'ring-red-400'
+    }
+  ]
+
   return (
     <div className='mx-auto max-w-6xl'>
       <div className='mb-8 text-center'>
@@ -105,73 +159,24 @@ export function AdminDashboard() {
         </p>
       </div>
 
-      {/* Stats Cards */}
+      {/* Status filters */}
       <div className='mb-8 grid grid-cols-2 gap-4 md:grid-cols-5'>
-        <div
-          className={`cursor-pointer rounded-xl border border-white/20 bg-white/10 p-4 backdrop-blur-md transition-all duration-300 hover:bg-white/20 ${selectedStatus === '' ? 'ring-2 ring-purple-400' : ''}`}
-          onClick={() => setSelectedStatus('')}
-        >
-          <div className='text-center'>
-            <div className='text-2xl font-bold text-white'>{stats.all}</div>
-            <div className='text-sm text-purple-200'>All Ideas</div>
-          </div>
-        </div>
-
-        <div
-          className={`cursor-pointer rounded-xl border border-white/20 bg-white/10 p-4 backdrop-blur-md transition-all duration-300 hover:bg-white/20 ${selectedStatus === 'pending' ? 'ring-2 ring-yellow-400' : ''}`}
-          onClick={() => setSelectedStatus('pending')}
-        >
-          <div className='text-center'>
-            <div className='text-2xl font-bold text-yellow-300'>
-              {stats.pending}
-            </div>
-            <div className='flex items-center justify-center gap-1 text-sm text-purple-200'>
-              <Hourglass className='h-4 w-4' /> Pending
-            </div>
-          </div>
-        </div>
-
-        <div
-          className={`cursor-pointer rounded-xl border border-white/20 bg-white/10 p-4 backdrop-blur-md transition-all duration-300 hover:bg-white/20 ${selectedStatus === 'reviewed' ? 'ring-2 ring-blue-400' : ''}`}
-          onClick={() => setSelectedStatus('reviewed')}
-        >
-          <div className='text-center'>
-            <div className='text-2xl font-bold text-blue-300'>
-              {stats.reviewed}
-            </div>
-            <div className='flex items-center justify-center gap-1 text-sm text-purple-200'>
-              <Eye className='h-4 w-4' /> Reviewed
-            </div>
-          </div>
-        </div>
-
-        <div
-          className={`cursor-pointer rounded-xl border border-white/20 bg-white/10 p-4 backdrop-blur-md transition-all duration-300 hover:bg-white/20 ${selectedStatus === 'implemented' ? 'ring-2 ring-green-400' : ''}`}
-          onClick={() => setSelectedStatus('implemented')}
-        >
-          <div className='text-center'>
-            <div className='text-2xl font-bold text-green-300'>
-              {stats.implemented}
-            </div>
-            <div className='flex items-center justify-center gap-1 text-sm text-purple-200'>
-              <CheckCircle2 className='h-4 w-4' /> Implemented
-            </div>
-          </div>
-        </div>
-
-        <div
-          className={`cursor-pointer rounded-xl border border-white/20 bg-white/10 p-4 backdrop-blur-md transition-all duration-300 hover:bg-white/20 ${selectedStatus === 'rejected' ? 'ring-2 ring-red-400' : ''}`}
-          onClick={() => setSelectedStatus('rejected')}
-        >
-          <div className='text-center'>
-            <div className='text-2xl font-bold text-red-300'>
-              {stats.rejected}
-            </div>
-            <div className='flex items-center justify-center gap-1 text-sm text-purple-200'>
-              <XCircle className='h-4 w-4' /> Rejected
-            </div>
-          </div>
-        </div>
+        {filters.map(({ status, label, Icon, count, ring }) => (
+          <button
+            key={status || 'all'}
+            type='button'
+            aria-pressed={selectedStatus === status}
+            onClick={() => setSelectedStatus(status)}
+            className={`cursor-pointer rounded-xl border border-white/20 bg-white/10 p-4 text-center backdrop-blur-md transition-all duration-300 hover:bg-white/20 focus-visible:ring-2 focus-visible:ring-white focus-visible:outline-hidden ${selectedStatus === status ? `ring-2 ${ring}` : ''}`}
+          >
+            <span className={`block text-2xl font-bold ${count.className}`}>
+              {count.value}
+            </span>
+            <span className='flex items-center justify-center gap-1 text-sm text-purple-200'>
+              {Icon && <Icon className='h-4 w-4' />} {label}
+            </span>
+          </button>
+        ))}
       </div>
 
       {/* Filter Info */}
@@ -200,12 +205,15 @@ export function AdminDashboard() {
               key={suggestion.id}
               className='magical-glow rounded-xl border border-white/20 bg-white/10 p-6 backdrop-blur-md'
             >
-              <div className='mb-4 flex items-start justify-between'>
-                <div className='flex-1'>
-                  <h3 className='mb-2 flex items-center gap-2 text-xl font-semibold text-white'>
-                    <Sparkles className='h-5 w-5' /> {suggestion.title}
+              <div className='mb-4 flex min-w-0 flex-col gap-4 sm:flex-row sm:items-start sm:justify-between'>
+                <div className='min-w-0 flex-1'>
+                  <h3 className='mb-2 flex items-start gap-2 text-xl font-semibold text-white'>
+                    <Sparkles className='mt-1 h-5 w-5 shrink-0' />
+                    <span className='min-w-0 wrap-anywhere'>
+                      {suggestion.title}
+                    </span>
                   </h3>
-                  <div className='mb-3 flex items-center gap-3'>
+                  <div className='mb-3 flex flex-wrap items-center gap-3'>
                     <span
                       className={`flex items-center gap-1 rounded-full border px-3 py-1 text-sm font-medium ${getStatusColor(suggestion.status)}`}
                     >
@@ -216,14 +224,15 @@ export function AdminDashboard() {
                     </span>
                   </div>
                   {(suggestion.authorName || suggestion.authorEmail) && (
-                    <p className='mb-3 text-sm text-purple-200'>
+                    <p className='mb-3 text-sm wrap-anywhere text-purple-200'>
                       By: {suggestion.authorName || 'Anonymous'}
                       {suggestion.authorEmail && ` (${suggestion.authorEmail})`}
                     </p>
                   )}
                 </div>
-                <div className='ml-4'>
+                <div className='w-full min-w-0 sm:w-auto sm:shrink-0'>
                   <select
+                    aria-label={`Status for ${suggestion.title}`}
                     value={suggestion.status}
                     onChange={(e) =>
                       handleStatusChange(
@@ -231,7 +240,7 @@ export function AdminDashboard() {
                         e.target.value as Status
                       )
                     }
-                    className='rounded-lg border border-white/30 bg-white/20 px-3 py-2 text-white backdrop-blur-xs focus:ring-2 focus:ring-purple-400 focus:outline-hidden'
+                    className='w-full max-w-full rounded-lg border border-white/30 bg-white/20 px-3 py-2 text-white backdrop-blur-xs focus:ring-2 focus:ring-purple-400 focus:outline-hidden sm:w-auto'
                   >
                     <option value='pending' className='bg-gray-800'>
                       Pending
@@ -248,7 +257,7 @@ export function AdminDashboard() {
                   </select>
                 </div>
               </div>
-              <p className='leading-relaxed text-purple-100'>
+              <p className='leading-relaxed wrap-anywhere text-purple-100'>
                 {suggestion.description}
               </p>
             </div>

@@ -1,12 +1,7 @@
-import { ClerkProvider } from '@clerk/tanstack-react-start'
-import {
-  HeadContent,
-  Outlet,
-  Scripts,
-  createRootRoute
-} from '@tanstack/react-router'
-import type { ReactNode } from 'react'
+import { createRootRoute } from '@tanstack/react-router'
 import styles from '@/styles.css?url'
+import { RootComponent, RootDocument } from '@/components/RootLayout'
+import { NotFoundPage } from '@/components/NotFoundPage'
 
 export const Route = createRootRoute({
   head: () => ({
@@ -23,27 +18,6 @@ export const Route = createRootRoute({
     ]
   }),
   component: RootComponent,
+  notFoundComponent: NotFoundPage,
   shellComponent: RootDocument
 })
-
-function RootComponent() {
-  return (
-    <ClerkProvider>
-      <Outlet />
-    </ClerkProvider>
-  )
-}
-
-function RootDocument({ children }: { children: ReactNode }) {
-  return (
-    <html lang='en'>
-      <head>
-        <HeadContent />
-      </head>
-      <body>
-        {children}
-        <Scripts />
-      </body>
-    </html>
-  )
-}

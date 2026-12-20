@@ -49,21 +49,19 @@ export function readDatabaseEnv(runtimeEnv: RuntimeEnv = process.env) {
 }
 
 export function readEnv(runtimeEnv: RuntimeEnv = process.env) {
-  return createEnv({
+  const env = createEnv({
     server: {
       ...databaseSchema,
-      CLERK_PUBLISHABLE_KEY: z.string().min(1),
-      CLERK_SECRET_KEY: z.string().min(1),
-      CLERK_AUTHORIZED_PARTIES: z
-        .string()
-        .optional()
-        .transform((value) =>
-          value
-            ?.split(',')
-            .map((entry) => entry.trim())
-            .filter(Boolean)
-        )
-        .pipe(z.array(origin).optional()),
+      BETTER_AUTH_URL: origin,
+      BETTER_AUTH_SECRET: z.string().min(32),
+      BREVO_API_KEY: z.string().min(1),
+      AUTH_EMAIL_FROM: z.email(),
+      AUTH_EMAIL_DAILY_LIMIT: z.coerce
+        .number()
+        .int()
+        .min(1)
+        .max(300)
+        .default(40),
       ADMIN_EMAILS: z
         .string()
         .default('')
@@ -83,4 +81,10 @@ export function readEnv(runtimeEnv: RuntimeEnv = process.env) {
     runtimeEnv,
     ...validation
   })
+  if (
+    env.NODE_ENV === 'production' &&
+    !env.BETTER_AUTH_URL.startsWith('https://')
+  )
+    throw new Error('Invalid environment variables: BETTER_AUTH_URL')
+  return env
 }
