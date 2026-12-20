@@ -1,6 +1,6 @@
 # Pull request end-to-end check
 
-Every pull request runs the permanent browser suite in the independent `E2E tests`
+Every pull request runs the permanent browser suite in the independent `E2E`
 job in `.github/workflows/ci.yml`. It has no dependency on lint, typechecking or
 unit-test jobs. Failures fail the check; reports and logs are retained for seven
 days on success and failure. Authentication storage state is excluded from uploads.

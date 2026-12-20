@@ -13,6 +13,7 @@ concurrency:
 
 jobs:
   check:
+    name: Check
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     services:
@@ -53,7 +54,7 @@ jobs:
         run: docker build --build-arg SUGGESTIONS_REVISION="$GITHUB_SHA" -t suggestions:ci .
 
   e2e:
-    name: E2E tests
+    name: E2E
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
